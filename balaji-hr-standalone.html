@@ -1,0 +1,947 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<meta name="theme-color" content="#0B1120" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>Bala Ji Cafee — HR</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  * { -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: #0B1120; }
+  input, select, button { font-family: inherit; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+// ===== Local storage shim (replaces Claude storage) =====
+// Data phone ke andar save hota hai — is device par hamesha mehfooz.
+window.storage = {
+  async get(key, shared) {
+    const v = localStorage.getItem("bjc-" + key);
+    if (v === null) throw new Error("not found");
+    return { key, value: v, shared: !!shared };
+  },
+  async set(key, value, shared) {
+    localStorage.setItem("bjc-" + key, value);
+    return { key, value, shared: !!shared };
+  },
+  async delete(key, shared) {
+    localStorage.removeItem("bjc-" + key);
+    return { key, deleted: true, shared: !!shared };
+  },
+  async list(prefix, shared) {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("bjc-" + (prefix || ""))) keys.push(k.slice(4));
+    }
+    return { keys, prefix, shared: !!shared };
+  },
+};
+// ===== Purani photos ki safai (30 din se purani) — phone ki jagah bachane ke liye =====
+(function cleanup() {
+  try {
+    const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 30);
+    const cut = cutoff.toISOString().slice(0, 10);
+    const del = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("bjc-hazri-photos-")) {
+        const d = k.slice("bjc-hazri-photos-".length);
+        if (d < cut) del.push(k);
+      }
+    }
+    del.forEach((k) => localStorage.removeItem(k));
+  } catch (e) {}
+})();
+</script>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef } = React;
+
+// ================= Helpers =================
+const todayStr = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const nowTime = () => {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const monthOf = (s) => s.slice(0, 7);
+const toMin = (t) => { if (!t) return null; const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+const fmt12 = (t) => {
+  if (!t) return "—";
+  let [h, m] = t.split(":").map(Number);
+  const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12;
+  return `${h}:${String(m).padStart(2, "0")} ${ap}`;
+};
+const hm = (mins) => {
+  if (!mins) return "0m";
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return h ? `${h}h ${m}m` : `${m}m`;
+};
+const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+const prettyDate = (s) => {
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${DAYS[dt.getDay()]}, ${d} ${MONTHS[m - 1]} ${y}`;
+};
+
+const getLocation = () => new Promise((res) => {
+  if (!navigator.geolocation) return res(null);
+  navigator.geolocation.getCurrentPosition(
+    (p) => res({ lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6) }),
+    () => res(null),
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+});
+const mapsUrl = (loc) => `https://www.google.com/maps?q=${loc.lat},${loc.lng}`;
+
+const KEY = "hazri-payroll-v2";
+const FACE_KEY = "hazri-faces-v2";
+const photoKey = (date) => `hazri-photos-${date}`;
+
+// ================= Theme (Professional Dark) =================
+const C = {
+  bg: "#0B1120", card: "#121A2C", card2: "#182338",
+  ink: "#E6EBF4", faint: "#8494AC", line: "#233047",
+  primary: "#3B82F6", primaryD: "#2563EB",
+  green: "#10B981", greenBg: "rgba(16,185,129,.12)",
+  red: "#EF4444", redBg: "rgba(239,68,68,.12)",
+  amber: "#F59E0B", amberBg: "rgba(245,158,11,.12)",
+  blue: "#38BDF8", blueBg: "rgba(56,189,248,.12)",
+  violet: "#8B5CF6", violetBg: "rgba(139,92,246,.12)",
+};
+const GRAD = "linear-gradient(135deg, #2563EB, #3B82F6)";
+const LOGO = "data:image/jpeg;base64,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";
+
+// ============ Face matching ============
+const imgToVec = (source, w, h) => {
+  const S = 32;
+  const canvas = document.createElement("canvas");
+  canvas.width = S; canvas.height = S;
+  const ctx = canvas.getContext("2d");
+  const side = Math.min(w, h);
+  ctx.drawImage(source, (w - side) / 2, (h - side) / 2, side, side, 0, 0, S, S);
+  const d = ctx.getImageData(0, 0, S, S).data;
+  const v = new Array(S * S);
+  let mean = 0;
+  for (let i = 0; i < S * S; i++) { v[i] = 0.299 * d[i*4] + 0.587 * d[i*4+1] + 0.114 * d[i*4+2]; mean += v[i]; }
+  mean /= v.length;
+  let sd = 0;
+  for (let i = 0; i < v.length; i++) { v[i] -= mean; sd += v[i] * v[i]; }
+  sd = Math.sqrt(sd / v.length) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= sd;
+  return v;
+};
+const dataUrlToVec = (dataUrl) => new Promise((res) => {
+  const img = new Image();
+  img.onload = () => res(imgToVec(img, img.width, img.height));
+  img.src = dataUrl;
+});
+const similarity = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s / a.length; };
+
+function BalajiWorkforce() {
+  const [data, setData] = useState({ staff: [], logs: {}, leaves: {}, advances: [], pin: "" });
+  const [faces, setFaces] = useState({});
+  const [photos, setPhotos] = useState({});
+  const [loaded, setLoaded] = useState(false);
+  const [tab, setTab] = useState("att");
+  const [date, setDate] = useState(todayStr());
+  const [month, setMonth] = useState(monthOf(todayStr()));
+  const [msg, setMsg] = useState("");
+  const [detail, setDetail] = useState(null);
+  const [confirmDel, setConfirmDel] = useState(null);
+  const [unlocked, setUnlocked] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [splash, setSplash] = useState(true);
+
+  useEffect(() => { const t = setTimeout(() => setSplash(false), 3000); return () => clearTimeout(t); }, []);
+
+  const [cam, setCam] = useState(null);
+  const [camError, setCamError] = useState(false);
+  const [scanResult, setScanResult] = useState(null);
+  const [scanning, setScanning] = useState(false);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const fileRef = useRef(null);
+  const galleryRef = useRef(null);
+
+  const [form, setForm] = useState({ name: "", role: "", phone: "", salary: "", shiftIn: "09:00", shiftOut: "18:00", workDays: "26" });
+  const [advForm, setAdvForm] = useState({ sid: "", amount: "", note: "" });
+  const [leaveForm, setLeaveForm] = useState({ sid: "", date: todayStr(), type: "P" });
+
+  // ---------- Load (shared across devices) ----------
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await window.storage.get(KEY, true);
+        if (r && r.value) {
+          const d = JSON.parse(r.value);
+          setData({ staff: d.staff || [], logs: d.logs || {}, leaves: d.leaves || {}, advances: d.advances || [], pin: d.pin || "" });
+        }
+      } catch (e) {}
+      try {
+        const f = await window.storage.get(FACE_KEY, true);
+        if (f && f.value) setFaces(JSON.parse(f.value));
+      } catch (e) {}
+      setLoaded(true);
+    })();
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await window.storage.get(photoKey(date), true);
+        setPhotos(r && r.value ? JSON.parse(r.value) : {});
+      } catch (e) { setPhotos({}); }
+    })();
+  }, [date]);
+
+  const flash = (t) => { setMsg(t); setTimeout(() => setMsg(""), 2200); };
+  const saveData = async (next) => {
+    setData(next);
+    try { await window.storage.set(KEY, JSON.stringify(next), true); } catch (e) { flash("Save failed — try again"); }
+  };
+  const saveFaces = async (next) => {
+    setFaces(next);
+    try { await window.storage.set(FACE_KEY, JSON.stringify(next), true); } catch (e) { flash("Face save failed"); }
+  };
+  const savePhotos = async (next) => {
+    setPhotos(next);
+    try { await window.storage.set(photoKey(date), JSON.stringify(next), true); } catch (e) {}
+  };
+
+  // ---------- Camera ----------
+  const openCam = async (mode, sid, type) => {
+    setCam({ mode, sid, type });
+    setCamError(false); setScanResult(null);
+    const timer = setTimeout(() => { if (!streamRef.current) setCamError(true); }, 4000);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: 480 } });
+      clearTimeout(timer);
+      streamRef.current = stream;
+      setCamError(false);
+      setTimeout(() => { if (videoRef.current) videoRef.current.srcObject = stream; }, 60);
+    } catch (e) { clearTimeout(timer); setCamError(true); }
+  };
+  const closeCam = () => {
+    if (streamRef.current) { streamRef.current.getTracks().forEach((t) => t.stop()); streamRef.current = null; }
+    setCam(null); setScanResult(null); setCamError(false); setScanning(false);
+  };
+  const snapshot = (v) => {
+    const canvas = document.createElement("canvas");
+    const scale = 220 / Math.max(v.videoWidth, v.videoHeight);
+    canvas.width = Math.round(v.videoWidth * scale);
+    canvas.height = Math.round(v.videoHeight * scale);
+    canvas.getContext("2d").drawImage(v, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.55);
+  };
+
+  const recordPunch = async (sid, type, photo) => {
+    const t = nowTime();
+    const loc = await getLocation();
+    const day = { ...(data.logs[date] || {}) };
+    day[sid] = { ...(day[sid] || {}), [type]: t, ...(loc ? { [type + "Loc"]: loc } : {}) };
+    // punching clears any absent/half-day mark
+    const leaves = { ...data.leaves };
+    if (leaves[date] && (leaves[date][sid] === "A" || leaves[date][sid] === "H")) {
+      const dl = { ...leaves[date] }; delete dl[sid]; leaves[date] = dl;
+    }
+    await saveData({ ...data, logs: { ...data.logs, [date]: day }, leaves });
+    if (photo) await savePhotos({ ...photos, [sid]: { ...(photos[sid] || {}), [type]: photo } });
+    const st = data.staff.find((s) => s.id === sid);
+    flash(`${st ? st.name : ""} — ${type === "in" ? "Checked In" : "Checked Out"} at ${fmt12(t)}`);
+  };
+
+  const captureBtn = async () => {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth) return;
+    const photo = snapshot(v);
+    if (cam.mode === "punch") { await recordPunch(cam.sid, cam.type, photo); closeCam(); }
+    else if (cam.mode === "register") { await saveFaces({ ...faces, [cam.sid]: photo }); flash("Face registered"); closeCam(); }
+    else if (cam.mode === "scan") await runScan(photo, v);
+  };
+
+  const runScan = async (photo, v) => {
+    setScanning(true);
+    const liveVec = imgToVec(v, v.videoWidth, v.videoHeight);
+    let best = null, bestScore = -2;
+    for (const s of data.staff) {
+      if (!faces[s.id]) continue;
+      const vec = await dataUrlToVec(faces[s.id]);
+      const sc = similarity(liveVec, vec);
+      if (sc > bestScore) { bestScore = sc; best = s.id; }
+    }
+    setScanning(false);
+    setScanResult({ photo, matchId: bestScore > 0.25 ? best : null });
+  };
+
+  const confirmScan = async (sid) => {
+    const log = (data.logs[date] || {})[sid] || {};
+    const type = !log.in ? "in" : !log.out ? "out" : null;
+    if (!type) { flash("Already checked in & out today."); closeCam(); return; }
+    await recordPunch(sid, type, scanResult.photo);
+    closeCam();
+  };
+
+  const onFilePicked = (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file || !cam) return;
+    const img = new Image();
+    img.onload = async () => {
+      const canvas = document.createElement("canvas");
+      const scale = 220 / Math.max(img.width, img.height);
+      canvas.width = Math.round(img.width * scale); canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const photo = canvas.toDataURL("image/jpeg", 0.55);
+      if (cam.mode === "punch") { await recordPunch(cam.sid, cam.type, photo); closeCam(); }
+      else if (cam.mode === "register") { await saveFaces({ ...faces, [cam.sid]: photo }); flash("Face registered"); closeCam(); }
+      else if (cam.mode === "scan") {
+        const vec = await dataUrlToVec(photo);
+        let best = null, bestScore = -2;
+        for (const s of data.staff) {
+          if (!faces[s.id]) continue;
+          const fv = await dataUrlToVec(faces[s.id]);
+          const sc = similarity(vec, fv);
+          if (sc > bestScore) { bestScore = sc; best = s.id; }
+        }
+        setScanResult({ photo, matchId: bestScore > 0.25 ? best : null });
+      }
+    };
+    img.src = URL.createObjectURL(file);
+  };
+
+  // ---------- Staff ----------
+  const addStaff = () => {
+    if (!form.name.trim() || !form.salary) return;
+    const s = { id: "s" + Date.now(), name: form.name.trim(), role: form.role.trim(), phone: form.phone.trim(),
+      salary: Number(form.salary), shiftIn: form.shiftIn, shiftOut: form.shiftOut, workDays: Number(form.workDays) || 26 };
+    saveData({ ...data, staff: [...data.staff, s] });
+    setForm({ name: "", role: "", phone: "", salary: "", shiftIn: "09:00", shiftOut: "18:00", workDays: "26" });
+    flash("Employee added — now register their face");
+  };
+  const removeStaff = (id) => {
+    if (confirmDel !== id) {
+      setConfirmDel(id);
+      flash("Tap again to confirm removal");
+      setTimeout(() => setConfirmDel((c) => (c === id ? null : c)), 4000);
+      return;
+    }
+    const f = { ...faces }; delete f[id]; saveFaces(f);
+    saveData({ ...data, staff: data.staff.filter((s) => s.id !== id) });
+    setConfirmDel(null);
+    flash("Employee removed");
+  };
+
+  // ---------- Day marks (Absent / Half Day) ----------
+  const markDay = (sid, type) => {
+    const day = { ...(data.leaves[date] || {}) };
+    if (day[sid] === type) delete day[sid]; else day[sid] = type;
+    saveData({ ...data, leaves: { ...data.leaves, [date]: day } });
+  };
+
+  // ---------- Payroll math ----------
+  const dayCalc = (s, log) => {
+    const shiftStart = toMin(s.shiftIn), shiftEnd = toMin(s.shiftOut);
+    const shiftMins = shiftEnd - shiftStart;
+    const perDay = s.salary / s.workDays;
+    const perMin = perDay / shiftMins;
+    const inT = toMin(log && log.in), outT = toMin(log && log.out);
+    if (inT == null) return null;
+    const late = Math.max(0, inT - shiftStart);
+    const early = outT != null ? Math.max(0, shiftEnd - outT) : 0;
+    const ot = outT != null ? Math.max(0, outT - shiftEnd) : 0;
+    return { late, early, ot, pay: Math.max(0, perDay - (late + early) * perMin + ot * perMin), perDay };
+  };
+
+  const monthCalc = (s) => {
+    let days = 0, late = 0, ot = 0, early = 0, gross = 0, paidLeave = 0, unpaidLeave = 0, halfDays = 0, absents = 0;
+    const rows = [];
+    const perDay = s.salary / s.workDays;
+    for (const [d, day] of Object.entries(data.logs)) {
+      if (monthOf(d) !== month || !day[s.id]) continue;
+      const c = dayCalc(s, day[s.id]);
+      if (!c) continue;
+      days++; late += c.late; ot += c.ot; early += c.early; gross += c.pay;
+      rows.push({ d, log: day[s.id], c });
+    }
+    for (const [d, day] of Object.entries(data.leaves)) {
+      if (monthOf(d) !== month || !day[s.id]) continue;
+      if (day[s.id] === "P") { paidLeave++; gross += perDay; }
+      else if (day[s.id] === "U") unpaidLeave++;
+      else if (day[s.id] === "H") { halfDays++; gross += perDay / 2; }
+      else if (day[s.id] === "A") absents++;
+    }
+    const advance = data.advances.filter((a) => a.sid === s.id && monthOf(a.date) === month).reduce((t, a) => t + a.amount, 0);
+    rows.sort((a, b) => a.d.localeCompare(b.d));
+    return { days, late, ot, early, paidLeave, unpaidLeave, halfDays, absents, gross: Math.round(gross), advance, net: Math.round(gross - advance), rows };
+  };
+
+  const sendSlip = (s) => {
+    const m = monthCalc(s);
+    const mn = `${MONTHS[Number(month.split("-")[1]) - 1]} ${month.split("-")[0]}`;
+    const lines = [
+      `*PAYSLIP — ${mn}*`,
+      `Employee: ${s.name}${s.role ? " (" + s.role + ")" : ""}`,
+      `------------------------`,
+      `Days Present: ${m.days}`,
+      m.halfDays ? `Half Days: ${m.halfDays}` : null,
+      m.absents ? `Absent: ${m.absents}` : null,
+      m.paidLeave ? `Paid Leave: ${m.paidLeave}` : null,
+      m.unpaidLeave ? `Unpaid Leave: ${m.unpaidLeave}` : null,
+      m.late ? `Late Deduction: ${hm(m.late)}` : null,
+      m.early ? `Early-Out Deduction: ${hm(m.early)}` : null,
+      m.ot ? `Overtime: ${hm(m.ot)}` : null,
+      `------------------------`,
+      `Gross Salary: Rs ${m.gross.toLocaleString()}`,
+      m.advance ? `Advance Deducted: Rs ${m.advance.toLocaleString()}` : null,
+      `*NET PAYABLE: Rs ${m.net.toLocaleString()}*`,
+    ].filter(Boolean).join("\n");
+    const phone = (s.phone || "").replace(/[^0-9]/g, "");
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(lines)}`, "_blank");
+  };
+
+  const sendDayReport = () => {
+    const day = data.logs[date] || {};
+    const marks = data.leaves[date] || {};
+    const lines = [
+      `*ATTENDANCE REPORT*`,
+      prettyDate(date),
+      `------------------------`,
+      ...data.staff.map((s) => {
+        const l = day[s.id];
+        if (l && l.in) return `${s.name}: IN ${fmt12(l.in)}${l.out ? " · OUT " + fmt12(l.out) : ""}${l.inLoc ? "\nLocation: " + mapsUrl(l.inLoc) : ""}`;
+        if (marks[s.id] === "H") return `${s.name}: HALF DAY`;
+        if (marks[s.id] === "P" || marks[s.id] === "U") return `${s.name}: ON LEAVE`;
+        return `${s.name}: ABSENT`;
+      }),
+    ].join("\n");
+    window.open(`https://wa.me/?text=${encodeURIComponent(lines)}`, "_blank");
+  };
+
+  // ---------- Advance / Leave ----------
+  const addAdvance = () => {
+    if (!advForm.sid || !advForm.amount) return;
+    const a = { id: "a" + Date.now(), sid: advForm.sid, amount: Number(advForm.amount), note: advForm.note.trim(), date: todayStr() };
+    saveData({ ...data, advances: [...data.advances, a] });
+    setAdvForm({ sid: "", amount: "", note: "" });
+    flash("Advance recorded — auto-deducted from salary");
+  };
+  const removeAdvance = (id) => saveData({ ...data, advances: data.advances.filter((a) => a.id !== id) });
+
+  const addLeave = () => {
+    if (!leaveForm.sid || !leaveForm.date) return;
+    const day = { ...(data.leaves[leaveForm.date] || {}) };
+    day[leaveForm.sid] = leaveForm.type;
+    saveData({ ...data, leaves: { ...data.leaves, [leaveForm.date]: day } });
+    flash("Leave recorded");
+  };
+  const removeLeave = (d, sid) => {
+    const day = { ...(data.leaves[d] || {}) };
+    delete day[sid];
+    const leaves = { ...data.leaves, [d]: day };
+    if (!Object.keys(day).length) delete leaves[d];
+    saveData({ ...data, leaves });
+  };
+
+  const shiftMonth = (dir) => {
+    const [y, m] = month.split("-").map(Number);
+    const dt = new Date(y, m - 1 + dir, 1);
+    setMonth(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`);
+  };
+
+  const dayLog = data.logs[date] || {};
+  const dayMarks = data.leaves[date] || {};
+  const admin = !data.pin || unlocked;
+  const inp = { width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 10, border: `1px solid ${C.line}`, fontSize: 15, background: C.card2, color: C.ink, outline: "none" };
+  const label = { fontSize: 11, color: C.faint, marginBottom: 5, marginTop: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.8 };
+  const chip = (bg, col) => ({ background: bg, color: col, padding: "4px 10px", borderRadius: 6, fontWeight: 700, fontSize: 11 });
+  const cardS = { background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: 16, marginBottom: 12 };
+  const btnPrimary = { padding: "13px 16px", borderRadius: 10, border: "none", background: GRAD, color: "#fff", fontWeight: 700, fontSize: 14, cursor: "pointer", letterSpacing: 0.3 };
+
+  if (splash || !loaded)
+    return (
+      <div style={{ minHeight: "100vh", background: "#000", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", fontFamily: "Inter, system-ui, sans-serif" }}>
+        <img src={LOGO} alt="Bala Ji Cafee" style={{ width: 220, height: 220, borderRadius: "50%", boxShadow: "0 0 60px rgba(59,130,246,.45)", animation: "splashIn 1.2s ease" }} />
+        <div style={{ marginTop: 22, color: "#E6EBF4", fontWeight: 800, fontSize: 18, letterSpacing: 1 }}>BALA JI CAFEE</div>
+        <div style={{ marginTop: 4, color: "#F5D90A", fontSize: 12, fontWeight: 600, letterSpacing: 1 }}>Love's Your Hunger</div>
+        <div style={{ marginTop: 26, width: 120, height: 3, background: "#182338", borderRadius: 2, overflow: "hidden" }}>
+          <div style={{ width: "100%", height: "100%", background: GRAD, animation: "splashBar 2.8s linear" }} />
+        </div>
+        <style>{"@keyframes splashIn { from { opacity: 0; transform: scale(.7); } to { opacity: 1; transform: scale(1); } } @keyframes splashBar { from { transform: translateX(-100%); } to { transform: translateX(0); } }"}</style>
+      </div>
+    );
+
+  if (!loaded)
+    return <div style={{ minHeight: "100vh", background: C.bg, display: "flex", alignItems: "center", justifyContent: "center", color: C.faint, fontWeight: 600, fontFamily: "Inter, system-ui, sans-serif" }}>Loading…</div>;
+
+  const scanMatch = scanResult && scanResult.matchId ? data.staff.find((s) => s.id === scanResult.matchId) : null;
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, color: C.ink, fontFamily: "Inter, 'Segoe UI', system-ui, sans-serif" }}>
+      {/* ============ HEADER ============ */}
+      <div style={{ background: "linear-gradient(180deg, #0E1628, #0B1120)", borderBottom: `1px solid ${C.line}`, padding: "18px 16px 12px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", maxWidth: 560, margin: "0 auto" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <img src={LOGO} alt="" style={{ width: 40, height: 40, borderRadius: "50%", border: "1.5px solid #233047" }} />
+            <div>
+            <div style={{ fontSize: 21, fontWeight: 800, letterSpacing: 0.5 }}>BALA JI <span style={{ background: GRAD, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>HR</span></div>
+            <div style={{ fontSize: 10, color: C.faint, fontWeight: 600, letterSpacing: 2, textTransform: "uppercase" }}>Attendance & Payroll System</div>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, background: C.card, border: `1px solid ${C.line}`, borderRadius: 20, padding: "5px 12px" }}>
+            <span style={{ width: 7, height: 7, borderRadius: "50%", background: C.green, boxShadow: `0 0 8px ${C.green}` }} />
+            <span style={{ fontSize: 11, color: C.faint, fontWeight: 600 }}>LIVE</span>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 4, marginTop: 14, background: C.card, border: `1px solid ${C.line}`, borderRadius: 11, padding: 4, overflowX: "auto", maxWidth: 560, margin: "14px auto 0" }}>
+          {[["att","Attendance"],["pay","Payroll"],["leave","Leave"],["adv","Advance"],["staff","Staff"]].map(([k, l]) => (
+            <button key={k} onClick={() => { setTab(k); setDetail(null); }}
+              style={{ flex: 1, minWidth: 74, padding: "10px 4px", borderRadius: 8, border: "none", cursor: "pointer", background: tab === k ? GRAD : "transparent", color: tab === k ? "#fff" : C.faint, fontWeight: 700, fontSize: 12, letterSpacing: 0.3, transition: "all .15s" }}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ maxWidth: 560, margin: "0 auto", padding: "16px 14px 70px" }}>
+        {msg && <div style={{ textAlign: "center", fontSize: 12.5, color: C.green, fontWeight: 700, marginBottom: 10 }}>{msg}</div>}
+
+        {/* ============ PIN GATE ============ */}
+        {tab !== "att" && data.pin && !unlocked ? (
+          <div style={{ ...cardS, textAlign: "center", padding: 28, marginTop: 24 }}>
+            <div style={{ width: 52, height: 52, borderRadius: 14, background: GRAD, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, margin: "0 auto" }}>🔐</div>
+            <div style={{ fontWeight: 800, fontSize: 17, marginTop: 12 }}>Admin Access</div>
+            <div style={{ fontSize: 12, color: C.faint, marginTop: 4 }}>Payroll, leave & staff records are PIN-protected</div>
+            <input type="password" inputMode="numeric" value={pinInput} onChange={(e) => setPinInput(e.target.value)}
+              placeholder="Enter PIN" maxLength={6}
+              style={{ ...inp, marginTop: 16, textAlign: "center", fontSize: 20, letterSpacing: 6, maxWidth: 200, marginLeft: "auto", marginRight: "auto" }} />
+            <button onClick={() => { if (pinInput === data.pin) { setUnlocked(true); setPinInput(""); } else flash("Incorrect PIN"); }}
+              style={{ ...btnPrimary, display: "block", width: "100%", maxWidth: 200, margin: "12px auto 0" }}>
+              Unlock
+            </button>
+          </div>
+        ) : (
+        <>
+
+        {/* ============ ATTENDANCE ============ */}
+        {tab === "att" && (
+          <>
+            {data.staff.some((s) => faces[s.id]) && (
+              <button onClick={() => openCam("scan")}
+                style={{ width: "100%", padding: 18, borderRadius: 14, border: "none", background: GRAD, color: "#fff", fontWeight: 800, fontSize: 16, cursor: "pointer", marginBottom: 12, boxShadow: "0 8px 24px rgba(59,130,246,.35)", letterSpacing: 0.5 }}>
+                FACE SCAN — CHECK IN / OUT
+              </button>
+            )}
+            <div style={cardS}>
+              {admin ? (
+                <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                  <input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} style={{ ...inp, flex: 1 }} />
+                  <button onClick={sendDayReport} style={{ padding: "12px 14px", borderRadius: 10, border: `1px solid ${C.green}`, background: C.greenBg, color: C.green, fontWeight: 700, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap" }}>
+                    Report ↗
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: C.green }} />
+                  <span style={{ fontWeight: 700, fontSize: 14 }}>Today's Attendance</span>
+                  <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>🔒 Admin locked</span>
+                </div>
+              )}
+              <div style={{ fontSize: 12.5, color: C.blue, marginTop: 8, fontWeight: 600 }}>{prettyDate(date)}</div>
+            </div>
+
+            {data.staff.length === 0 ? (
+              <div style={{ textAlign: "center", padding: 44, color: C.faint }}>
+                No employees yet.<br />
+                <button onClick={() => setTab("staff")} style={{ ...btnPrimary, marginTop: 14 }}>+ Add Employee</button>
+              </div>
+            ) : data.staff.map((s) => {
+              const log = dayLog[s.id] || {};
+              const ph = photos[s.id] || {};
+              const mark = dayMarks[s.id];
+              const c = dayCalc(s, log);
+              return (
+                <div key={s.id} style={cardS}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      {faces[s.id]
+                        ? <img src={faces[s.id]} alt="" style={{ width: 38, height: 38, borderRadius: 10, objectFit: "cover", border: `1.5px solid ${C.primary}` }} />
+                        : <div style={{ width: 38, height: 38, borderRadius: 10, background: C.card2, border: `1px dashed ${C.line}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16 }}>👤</div>}
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 15.5 }}>{s.name}</div>
+                        <div style={{ fontSize: 11, color: C.faint }}>Shift {fmt12(s.shiftIn)} – {fmt12(s.shiftOut)}</div>
+                      </div>
+                    </div>
+                    {mark === "A" && <span style={chip(C.redBg, C.red)}>ABSENT</span>}
+                    {mark === "H" && <span style={chip(C.amberBg, C.amber)}>HALF DAY</span>}
+                  </div>
+
+                  {mark !== "A" && (
+                    <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                      <div style={{ flex: 1, textAlign: "center" }}>
+                        {log.in ? (
+                          <div style={{ background: C.greenBg, border: `1px solid rgba(16,185,129,.35)`, borderRadius: 12, padding: 10 }}>
+                            {ph.in && <img src={ph.in} alt="in" style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 9 }} />}
+                            <div style={{ fontSize: 10, color: C.faint, marginTop: 4, letterSpacing: 1 }}>CHECK IN</div>
+                            <div style={{ fontWeight: 800, color: C.green, fontSize: 15 }}>{fmt12(log.in)}</div>
+                            {log.inLoc && <a href={mapsUrl(log.inLoc)} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: C.blue, fontWeight: 600, textDecoration: "none" }}>View Location</a>}
+                          </div>
+                        ) : (
+                          <button onClick={() => openCam("punch", s.id, "in")} style={{ width: "100%", padding: "16px 4px", borderRadius: 12, border: `1px dashed ${C.green}`, background: C.greenBg, color: C.green, fontWeight: 800, fontSize: 13, cursor: "pointer", letterSpacing: 0.4 }}>CHECK IN</button>
+                        )}
+                      </div>
+                      <div style={{ flex: 1, textAlign: "center" }}>
+                        {log.out ? (
+                          <div style={{ background: C.blueBg, border: `1px solid rgba(56,189,248,.35)`, borderRadius: 12, padding: 10 }}>
+                            {ph.out && <img src={ph.out} alt="out" style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 9 }} />}
+                            <div style={{ fontSize: 10, color: C.faint, marginTop: 4, letterSpacing: 1 }}>CHECK OUT</div>
+                            <div style={{ fontWeight: 800, color: C.blue, fontSize: 15 }}>{fmt12(log.out)}</div>
+                            {log.outLoc && <a href={mapsUrl(log.outLoc)} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: C.blue, fontWeight: 600, textDecoration: "none" }}>View Location</a>}
+                          </div>
+                        ) : (
+                          <button onClick={() => openCam("punch", s.id, "out")} disabled={!log.in}
+                            style={{ width: "100%", padding: "16px 4px", borderRadius: 12, border: `1px dashed ${log.in ? C.blue : C.line}`, background: log.in ? C.blueBg : C.card2, color: log.in ? C.blue : C.faint, fontWeight: 800, fontSize: 13, cursor: log.in ? "pointer" : "default", letterSpacing: 0.4 }}>CHECK OUT</button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {c ? (
+                    <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
+                      {c.late > 0 && <span style={chip(C.redBg, C.red)}>Late {hm(c.late)}</span>}
+                      {c.ot > 0 && <span style={chip(C.greenBg, C.green)}>OT {hm(c.ot)}</span>}
+                      {c.early > 0 && <span style={chip(C.amberBg, C.amber)}>Early out {hm(c.early)}</span>}
+                      {c.late === 0 && c.ot === 0 && c.early === 0 && <span style={chip(C.greenBg, C.green)}>On time</span>}
+                      <span style={{ marginLeft: "auto", fontWeight: 800, color: C.ink, fontSize: 12.5 }}>Today: Rs {Math.round(c.pay)}</span>
+                    </div>
+                  ) : !log.in && admin && (
+                    <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                      <button onClick={() => markDay(s.id, "H")} style={{ flex: 1, padding: 8, borderRadius: 8, border: `1px solid ${mark === "H" ? C.amber : C.line}`, background: mark === "H" ? C.amberBg : "transparent", color: mark === "H" ? C.amber : C.faint, fontWeight: 700, fontSize: 11.5, cursor: "pointer" }}>
+                        {mark === "H" ? "✓ Half Day" : "Mark Half Day"}
+                      </button>
+                      <button onClick={() => markDay(s.id, "A")} style={{ flex: 1, padding: 8, borderRadius: 8, border: `1px solid ${mark === "A" ? C.red : C.line}`, background: mark === "A" ? C.redBg : "transparent", color: mark === "A" ? C.red : C.faint, fontWeight: 700, fontSize: 11.5, cursor: "pointer" }}>
+                        {mark === "A" ? "✓ Absent (undo)" : "Mark Absent"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
+
+        {/* ============ PAYROLL ============ */}
+        {tab === "pay" && (
+          <>
+            <div style={{ ...cardS, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px" }}>
+              <button onClick={() => shiftMonth(-1)} style={{ border: "none", background: "none", fontSize: 22, cursor: "pointer", color: C.primary }}>‹</button>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>{MONTHS[Number(month.split("-")[1]) - 1]} {month.split("-")[0]}</div>
+              <button onClick={() => shiftMonth(1)} style={{ border: "none", background: "none", fontSize: 22, cursor: "pointer", color: C.primary }}>›</button>
+            </div>
+            {data.staff.map((s) => {
+              const m = monthCalc(s);
+              const open = detail === s.id;
+              return (
+                <div key={s.id} style={cardS}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: 16 }}>{s.name}</div>
+                      <div style={{ fontSize: 11, color: C.faint }}>Base Rs {s.salary.toLocaleString()} / {s.workDays} days</div>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <div style={{ fontSize: 10, color: C.faint, letterSpacing: 1 }}>NET PAYABLE</div>
+                      <div style={{ fontWeight: 900, fontSize: 21, background: GRAD, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>Rs {m.net.toLocaleString()}</div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
+                    <span style={chip(C.card2, C.ink)}>Present {m.days}</span>
+                    {m.halfDays > 0 && <span style={chip(C.amberBg, C.amber)}>Half {m.halfDays}</span>}
+                    {m.absents > 0 && <span style={chip(C.redBg, C.red)}>Absent {m.absents}</span>}
+                    {m.paidLeave > 0 && <span style={chip(C.violetBg, C.violet)}>Leave {m.paidLeave}</span>}
+                    {m.late > 0 && <span style={chip(C.redBg, C.red)}>Late {hm(m.late)}</span>}
+                    {m.ot > 0 && <span style={chip(C.greenBg, C.green)}>OT {hm(m.ot)}</span>}
+                    {m.advance > 0 && <span style={chip(C.amberBg, C.amber)}>Advance −Rs {m.advance.toLocaleString()}</span>}
+                  </div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                    <button onClick={() => sendSlip(s)} style={{ flex: 1, padding: 11, borderRadius: 9, border: "none", background: "#16A34A", color: "#fff", fontWeight: 700, fontSize: 12.5, cursor: "pointer", letterSpacing: 0.3 }}>
+                      Send Payslip (WhatsApp)
+                    </button>
+                    {m.days > 0 && (
+                      <button onClick={() => setDetail(open ? null : s.id)} style={{ padding: "11px 14px", borderRadius: 9, border: `1px solid ${C.line}`, background: C.card2, color: C.ink, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>
+                        {open ? "Hide" : "Details"}
+                      </button>
+                    )}
+                  </div>
+                  {open && (
+                    <div style={{ marginTop: 10 }}>
+                      {m.rows.map((r) => (
+                        <div key={r.d} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, padding: "8px 4px", borderBottom: `1px solid ${C.line}` }}>
+                          <span style={{ color: C.faint }}>{r.d.slice(8)}/{r.d.slice(5, 7)}</span>
+                          <span>{fmt12(r.log.in)} → {fmt12(r.log.out)}</span>
+                          {r.log.inLoc ? <a href={mapsUrl(r.log.inLoc)} target="_blank" rel="noreferrer" style={{ color: C.blue, fontWeight: 700, textDecoration: "none", fontSize: 11 }}>📍 Map</a> : <span style={{ color: C.faint, fontSize: 11 }}>—</span>}
+                          <span style={{ fontWeight: 700 }}>Rs {Math.round(r.c.pay)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {data.staff.length === 0 && <div style={{ textAlign: "center", padding: 44, color: C.faint }}>Add employees first.</div>}
+            <div style={{ fontSize: 11, color: C.faint, textAlign: "center", marginTop: 10, lineHeight: 1.6 }}>
+              Daily rate = monthly salary ÷ working days. Late & early-out deducted per minute; overtime paid per minute; half day = 50% daily rate; advances auto-deducted.
+            </div>
+          </>
+        )}
+
+        {/* ============ LEAVE ============ */}
+        {tab === "leave" && (
+          <>
+            <div style={cardS}>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>Record Leave</div>
+              <div style={label}>Employee</div>
+              <select value={leaveForm.sid} onChange={(e) => setLeaveForm({ ...leaveForm, sid: e.target.value })} style={inp}>
+                <option value="">— Select —</option>
+                {data.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <div style={label}>Date</div>
+              <input type="date" value={leaveForm.date} onChange={(e) => setLeaveForm({ ...leaveForm, date: e.target.value })} style={inp} />
+              <div style={label}>Type</div>
+              <div style={{ display: "flex", gap: 8 }}>
+                {[["P", "Paid Leave"], ["U", "Unpaid Leave"]].map(([v, l]) => (
+                  <button key={v} onClick={() => setLeaveForm({ ...leaveForm, type: v })}
+                    style={{ flex: 1, padding: 12, borderRadius: 10, border: `1px solid ${leaveForm.type === v ? C.violet : C.line}`, background: leaveForm.type === v ? C.violetBg : C.card2, color: leaveForm.type === v ? C.violet : C.faint, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+              <button onClick={addLeave} disabled={!leaveForm.sid} style={{ ...btnPrimary, width: "100%", marginTop: 14, opacity: leaveForm.sid ? 1 : 0.4 }}>
+                Save Leave
+              </button>
+            </div>
+            <div style={{ ...label, marginTop: 4 }}>This Month</div>
+            {Object.entries(data.leaves).filter(([d]) => monthOf(d) === monthOf(todayStr())).sort().flatMap(([d, day]) =>
+              Object.entries(day).filter(([, t]) => t === "P" || t === "U").map(([sid, type]) => {
+                const s = data.staff.find((x) => x.id === sid);
+                if (!s) return null;
+                return (
+                  <div key={d + sid} style={{ ...cardS, padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                    <div>
+                      <span style={{ fontWeight: 700 }}>{s.name}</span>
+                      <span style={{ fontSize: 12, color: C.faint }}> · {d.slice(8)}/{d.slice(5, 7)} · {type === "P" ? "Paid" : "Unpaid"}</span>
+                    </div>
+                    <button onClick={() => removeLeave(d, sid)} style={{ border: "none", background: C.redBg, color: C.red, borderRadius: 7, padding: "6px 12px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Remove</button>
+                  </div>
+                );
+              })
+            )}
+          </>
+        )}
+
+        {/* ============ ADVANCE ============ */}
+        {tab === "adv" && (
+          <>
+            <div style={cardS}>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>Record Advance</div>
+              <div style={label}>Employee</div>
+              <select value={advForm.sid} onChange={(e) => setAdvForm({ ...advForm, sid: e.target.value })} style={inp}>
+                <option value="">— Select —</option>
+                {data.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <div style={label}>Amount (Rs)</div>
+              <input type="number" value={advForm.amount} onChange={(e) => setAdvForm({ ...advForm, amount: e.target.value })} placeholder="e.g. 2000" style={inp} />
+              <div style={label}>Note (optional)</div>
+              <input value={advForm.note} onChange={(e) => setAdvForm({ ...advForm, note: e.target.value })} placeholder="Reason" style={inp} />
+              <button onClick={addAdvance} disabled={!advForm.sid || !advForm.amount} style={{ ...btnPrimary, width: "100%", marginTop: 14, opacity: advForm.sid && advForm.amount ? 1 : 0.4 }}>
+                Save — auto-deducts from salary
+              </button>
+            </div>
+            {data.advances.slice().reverse().map((a) => {
+              const s = data.staff.find((x) => x.id === a.sid);
+              return (
+                <div key={a.id} style={{ ...cardS, padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <div>
+                    <span style={{ fontWeight: 700 }}>{s ? s.name : "?"}</span>
+                    <span style={{ fontWeight: 800, color: C.amber }}> Rs {a.amount.toLocaleString()}</span>
+                    <div style={{ fontSize: 11, color: C.faint }}>{a.date.slice(8)}/{a.date.slice(5, 7)}{a.note ? " · " + a.note : ""}</div>
+                  </div>
+                  <button onClick={() => removeAdvance(a.id)} style={{ border: "none", background: C.redBg, color: C.red, borderRadius: 7, padding: "6px 12px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Remove</button>
+                </div>
+              );
+            })}
+            {data.advances.length === 0 && <div style={{ textAlign: "center", padding: 24, color: C.faint, fontSize: 13 }}>No advances recorded.</div>}
+          </>
+        )}
+
+        {/* ============ STAFF ============ */}
+        {tab === "staff" && (
+          <>
+            <div style={cardS}>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>Admin PIN</div>
+              <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3 }}>Once set, Payroll / Leave / Advance / Staff open only with this PIN. Staff can only mark attendance.</div>
+              <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                <input type="password" inputMode="numeric" value={newPin} onChange={(e) => setNewPin(e.target.value)} placeholder={data.pin ? "New PIN" : "Set 4-digit PIN"} maxLength={6} style={{ ...inp, flex: 1 }} />
+                <button onClick={() => { if (newPin.length >= 4) { saveData({ ...data, pin: newPin }); setUnlocked(true); setNewPin(""); flash("PIN saved"); } else flash("Minimum 4 digits"); }}
+                  style={{ ...btnPrimary, padding: "0 20px", fontSize: 13 }}>
+                  {data.pin ? "Change" : "Set PIN"}
+                </button>
+              </div>
+            </div>
+
+            <div style={cardS}>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>Add Employee</div>
+              <div style={label}>Full Name</div>
+              <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Rahul Sharma" style={inp} />
+              <div style={label}>Designation</div>
+              <input value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} placeholder="e.g. Sales Executive" style={inp} />
+              <div style={label}>WhatsApp Number (with country code)</div>
+              <input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="e.g. 919876543210" style={inp} />
+              <div style={label}>Monthly Salary (Rs)</div>
+              <input type="number" value={form.salary} onChange={(e) => setForm({ ...form, salary: e.target.value })} placeholder="e.g. 25000" style={inp} />
+              <div style={{ display: "flex", gap: 10 }}>
+                <div style={{ flex: 1 }}>
+                  <div style={label}>Shift Start</div>
+                  <input type="time" value={form.shiftIn} onChange={(e) => setForm({ ...form, shiftIn: e.target.value })} style={inp} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div style={label}>Shift End</div>
+                  <input type="time" value={form.shiftOut} onChange={(e) => setForm({ ...form, shiftOut: e.target.value })} style={inp} />
+                </div>
+              </div>
+              <div style={label}>Working Days / Month</div>
+              <input type="number" value={form.workDays} onChange={(e) => setForm({ ...form, workDays: e.target.value })} style={inp} />
+              <button onClick={addStaff} disabled={!form.name.trim() || !form.salary} style={{ ...btnPrimary, width: "100%", marginTop: 14, opacity: form.name.trim() && form.salary ? 1 : 0.4 }}>
+                + Add Employee
+              </button>
+            </div>
+
+            {data.staff.map((s) => (
+              <div key={s.id} style={cardS}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    {faces[s.id]
+                      ? <img src={faces[s.id]} alt="" style={{ width: 44, height: 44, borderRadius: 11, objectFit: "cover", border: `1.5px solid ${C.primary}` }} />
+                      : <div style={{ width: 44, height: 44, borderRadius: 11, background: C.card2, border: `1px dashed ${C.line}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>👤</div>}
+                    <div>
+                      <div style={{ fontWeight: 700 }}>{s.name} {s.role && <span style={{ fontSize: 11, color: C.faint, fontWeight: 500 }}>· {s.role}</span>}</div>
+                      <div style={{ fontSize: 11, color: C.faint }}>Rs {s.salary.toLocaleString()} / mo · {fmt12(s.shiftIn)}–{fmt12(s.shiftOut)}</div>
+                    </div>
+                  </div>
+                  <button onClick={() => removeStaff(s.id)}
+                    style={{ border: "none", background: confirmDel === s.id ? C.red : C.redBg, color: confirmDel === s.id ? "#fff" : C.red, borderRadius: 8, padding: "8px 12px", fontSize: 11, fontWeight: 800, cursor: "pointer" }}>
+                    {confirmDel === s.id ? "Confirm?" : "Remove"}
+                  </button>
+                </div>
+                <button onClick={() => openCam("register", s.id)}
+                  style={{ width: "100%", marginTop: 10, padding: 10, borderRadius: 9, border: `1px solid ${C.violet}`, background: C.violetBg, color: C.violet, fontWeight: 700, fontSize: 12, cursor: "pointer", letterSpacing: 0.3 }}>
+                  {faces[s.id] ? "Re-register Face" : "Register Face (required for Face Scan)"}
+                </button>
+              </div>
+            ))}
+          </>
+        )}
+
+        </>
+        )}
+      </div>
+
+      {/* ============ CAMERA MODAL ============ */}
+      {cam && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(4,8,18,.94)", zIndex: 50, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 16, overflowY: "auto" }}>
+          <div style={{ color: "#fff", fontWeight: 800, fontSize: 16, marginBottom: 12, textAlign: "center" }}>
+            {cam.mode === "scan" ? "Face Scan — look at the camera" :
+             cam.mode === "register" ? `${(data.staff.find((s) => s.id === cam.sid) || {}).name} — Face Registration` :
+             `${(data.staff.find((s) => s.id === cam.sid) || {}).name} — ${cam.type === "in" ? "Check In" : "Check Out"}`}
+          </div>
+
+          {!scanResult ? (
+            !camError ? (
+              <>
+                <video ref={videoRef} autoPlay playsInline muted style={{ width: "100%", maxWidth: 320, borderRadius: 16, transform: "scaleX(-1)", border: `2px solid ${C.primary}`, boxShadow: "0 0 40px rgba(59,130,246,.35)" }} />
+                <div style={{ display: "flex", gap: 12, marginTop: 16 }}>
+                  <button onClick={captureBtn} disabled={scanning}
+                    style={{ padding: "14px 32px", borderRadius: 40, border: "none", background: GRAD, color: "#fff", fontWeight: 800, fontSize: 15, cursor: "pointer", letterSpacing: 0.5 }}>
+                    {scanning ? "Identifying…" : cam.mode === "scan" ? "SCAN" : "CAPTURE"}
+                  </button>
+                  <button onClick={closeCam} style={{ padding: "14px 20px", borderRadius: 40, border: `1px solid ${C.line}`, background: "transparent", color: "#cbd5e1", fontWeight: 700, cursor: "pointer" }}>Cancel</button>
+                </div>
+                <button onClick={() => setCamError(true)} style={{ marginTop: 14, padding: "8px 14px", borderRadius: 20, border: "none", background: "transparent", color: C.blue, fontWeight: 600, fontSize: 12, cursor: "pointer", textDecoration: "underline" }}>
+                  Black screen? Tap here
+                </button>
+                {cam.mode === "register" && (
+                  <button onClick={() => galleryRef.current && galleryRef.current.click()}
+                    style={{ marginTop: 8, padding: "10px 22px", borderRadius: 40, border: `1px solid ${C.blue}`, background: "transparent", color: C.blue, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
+                    Choose from Gallery
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <div style={{ color: "#cbd5e1", fontSize: 13, textAlign: "center", maxWidth: 300, marginBottom: 14 }}>
+                  In-app camera unavailable — use your phone camera below.
+                </div>
+                <button onClick={() => fileRef.current && fileRef.current.click()} style={{ padding: "14px 32px", borderRadius: 40, border: "none", background: GRAD, color: "#fff", fontWeight: 800, fontSize: 15, cursor: "pointer" }}>OPEN CAMERA</button>
+                {cam.mode === "register" && (
+                  <button onClick={() => galleryRef.current && galleryRef.current.click()}
+                    style={{ marginTop: 10, padding: "10px 22px", borderRadius: 40, border: `1px solid ${C.blue}`, background: "transparent", color: C.blue, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
+                    Choose from Gallery
+                  </button>
+                )}
+                <button onClick={closeCam} style={{ marginTop: 10, padding: "10px 20px", borderRadius: 40, border: `1px solid ${C.line}`, background: "transparent", color: "#cbd5e1", fontWeight: 700, cursor: "pointer" }}>Cancel</button>
+              </>
+            )
+          ) : (
+            <div style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 18, padding: 20, width: "100%", maxWidth: 320, textAlign: "center" }}>
+              {scanMatch ? (
+                <>
+                  <div style={{ fontSize: 11, color: C.faint, letterSpacing: 1 }}>IDENTIFIED</div>
+                  <div style={{ display: "flex", justifyContent: "center", gap: 12, margin: "12px 0" }}>
+                    <div>
+                      <img src={faces[scanMatch.id]} alt="" style={{ width: 74, height: 74, borderRadius: 12, objectFit: "cover", border: `2px solid ${C.primary}` }} />
+                      <div style={{ fontSize: 10, color: C.faint, marginTop: 3 }}>Registered</div>
+                    </div>
+                    <div>
+                      <img src={scanResult.photo} alt="" style={{ width: 74, height: 74, borderRadius: 12, objectFit: "cover", border: `2px solid ${C.green}` }} />
+                      <div style={{ fontSize: 10, color: C.faint, marginTop: 3 }}>Live</div>
+                    </div>
+                  </div>
+                  <div style={{ fontWeight: 900, fontSize: 20 }}>{scanMatch.name}</div>
+                  <button onClick={() => confirmScan(scanMatch.id)}
+                    style={{ width: "100%", marginTop: 14, padding: 13, borderRadius: 10, border: "none", background: "#16A34A", color: "#fff", fontWeight: 800, fontSize: 14, cursor: "pointer", letterSpacing: 0.4 }}>
+                    CONFIRM & PUNCH
+                  </button>
+                </>
+              ) : (
+                <div style={{ fontWeight: 800, color: C.red, marginBottom: 8 }}>Face not recognized</div>
+              )}
+              <div style={{ fontSize: 12, color: C.faint, margin: "12px 0 6px" }}>{scanMatch ? "Wrong person? Select manually:" : "Select employee manually:"}</div>
+              <select onChange={(e) => e.target.value && confirmScan(e.target.value)} defaultValue="" style={inp}>
+                <option value="">— Select Employee —</option>
+                {data.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <button onClick={closeCam} style={{ marginTop: 12, padding: "8px 18px", borderRadius: 8, border: `1px solid ${C.line}`, background: "transparent", color: C.faint, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>Close</button>
+            </div>
+          )}
+          <input ref={fileRef} type="file" accept="image/*" capture="user" onChange={onFilePicked} style={{ display: "none" }} />
+          <input ref={galleryRef} type="file" accept="image/*" onChange={onFilePicked} style={{ display: "none" }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<BalajiWorkforce />);
+</script>
+</body>
+</html>
